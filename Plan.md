@@ -27,3 +27,18 @@ Notes:
 Testing:
 
 * Make sure the script works, but only using a downloaded tar.gz version of .NET, to avoid messing up the machine-wide .NET installation.
+
+Testing results (2026-03-04):
+
+* The script successfully:
+  * Downloads the .NET SDK from the dotnet/dotnet build on the channel.
+  * Discovers builds on the ".NET 10 Workload Release" channel.
+  * Collects manifest versions and NuGet feeds from all builds.
+  * Creates a workload set JSON and installs it into the SDK directory.
+  * Constructs the correct `dotnet workload install` command with all sources.
+* The `dotnet workload install` command currently fails because the workload
+  manifests reference .NET 9 runtime packages version 9.0.16 which hasn't been
+  released yet (latest on NuGet: 9.0.13, latest on ".NET 9" darc channel: 9.0.15).
+  This is a timing issue — the install will work once the .NET 9 March servicing
+  release ships.
+
