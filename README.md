@@ -1,6 +1,6 @@
-# install-workloads.sh
+# wack
 
-A bash script that installs unpublished .NET workloads (iOS, Android, MAUI, etc.) from a [darc](https://github.com/dotnet/arcade/blob/main/Documentation/Darc.md) channel.
+**w**orkload **ac**quire — a bash script that installs unpublished .NET workloads (iOS, Android, MAUI, etc.) from a [darc](https://github.com/dotnet/arcade/blob/main/Documentation/Darc.md) channel.
 
 ## How it works
 
@@ -24,7 +24,7 @@ NuGet feed sources are collected from build asset locations and from each repo's
 ## Usage
 
 ```
-install-workloads.sh --channel <channel> [options]
+wack --channel <channel> [options]
 ```
 
 ### Required
@@ -47,13 +47,13 @@ install-workloads.sh --channel <channel> [options]
 
 ```bash
 # Download .NET 11 preview SDK and install iOS workload:
-./install-workloads.sh --channel ".NET 11.0.1xx SDK Preview 2" --workloads ios
+./wack --channel ".NET 11.0.1xx SDK Preview 2" --workloads ios
 
 # Use existing .NET, install all default workloads from .NET 10:
-./install-workloads.sh --channel ".NET 10" --no-download-dotnet
+./wack --channel ".NET 10" --no-download-dotnet
 
 # Download .NET and install iOS + MAUI:
-./install-workloads.sh --channel ".NET 10" --workloads ios,maui
+./wack --channel ".NET 10" --workloads ios,maui
 ```
 
 ## Notes

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 #
-# install-workloads.sh
+# wack — workload acquire
 #
 # Installs unpublished .NET workloads (iOS, Android, MAUI, etc.) from a darc channel.
 #
