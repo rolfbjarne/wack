@@ -37,7 +37,7 @@ install-workloads.sh --channel <channel> [options]
 
 | Flag | Description |
 |------|-------------|
-| `--download-dotnet` | Download the .NET SDK from the channel instead of using the system one |
+| `--no-download-dotnet` | Use the current .NET SDK instead of downloading one from the channel |
 | `--dotnet-dir <dir>` | Directory for the downloaded SDK (default: `.dotnet` in the script directory) |
 | `--workloads <list>` | Comma-separated workloads to install (default: `maui,ios,android,maccatalyst,macos,tvos`) |
 | `--verbose` | Show detailed output |
@@ -47,13 +47,13 @@ install-workloads.sh --channel <channel> [options]
 
 ```bash
 # Download .NET 11 preview SDK and install iOS workload:
-./install-workloads.sh --channel ".NET 11.0.1xx SDK Preview 2" --download-dotnet --workloads ios
+./install-workloads.sh --channel ".NET 11.0.1xx SDK Preview 2" --workloads ios
 
-# Use current .NET, install all default workloads from .NET 10:
-./install-workloads.sh --channel ".NET 10"
+# Use existing .NET, install all default workloads from .NET 10:
+./install-workloads.sh --channel ".NET 10" --no-download-dotnet
 
 # Download .NET and install iOS + MAUI:
-./install-workloads.sh --channel ".NET 10" --download-dotnet --workloads ios,maui
+./install-workloads.sh --channel ".NET 10" --workloads ios,maui
 ```
 
 ## Notes

@@ -16,7 +16,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOTNET_DIR=""
 CHANNEL=""
-DOWNLOAD_DOTNET=false
+DOWNLOAD_DOTNET=true
 WORKLOADS=(maui ios android maccatalyst macos tvos)
 SDK_BAND=""
 VERBOSE=false
@@ -56,8 +56,8 @@ Required:
   --channel <name>      The darc channel to use (e.g. ".NET 10").
 
 Options:
-  --download-dotnet     Download the .NET SDK from the channel instead of using
-                        the current one.
+  --no-download-dotnet  Use the current .NET SDK instead of downloading one
+                        from the channel.
   --dotnet-dir <dir>    Directory for the downloaded SDK (default: .dotnet).
   --workloads <list>    Comma-separated list of workloads to install
                         (default: maui,ios,android,maccatalyst,macos,tvos).
@@ -65,11 +65,11 @@ Options:
   -h, --help            Show this help message.
 
 Examples:
-  # Use current .NET, install workloads from ".NET 10":
+  # Download .NET and install workloads from ".NET 10":
   $(basename "$0") --channel ".NET 10"
 
-  # Download .NET and install workloads:
-  $(basename "$0") --channel ".NET 10" --download-dotnet
+  # Use existing .NET instead of downloading:
+  $(basename "$0") --channel ".NET 10" --no-download-dotnet
 
   # Install only ios and maui:
   $(basename "$0") --channel ".NET 10" --workloads ios,maui
@@ -82,7 +82,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --channel)      CHANNEL="$2"; shift 2 ;;
-        --download-dotnet) DOWNLOAD_DOTNET=true; shift ;;
+        --no-download-dotnet) DOWNLOAD_DOTNET=false; shift ;;
         --dotnet-dir)   DOTNET_DIR="$2"; shift 2 ;;
         --workloads)    IFS=',' read -ra WORKLOADS <<< "$2"; shift 2 ;;
         --verbose)      VERBOSE=true; shift ;;
