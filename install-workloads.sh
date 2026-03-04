@@ -281,47 +281,20 @@ WORKLOADS_FLAT2="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-work
 WORKLOAD_PKG_NAME="Microsoft.NET.Workloads.${SDK_BAND}"
 info "Checking feed for package '$WORKLOAD_PKG_NAME' …"
 
-# Convert SDK version to NuGet package version.
-# SDK 10.0.106 → NuGet 10.106.0 (drop the dot between minor and patch).
-SDK_MAJOR=$(echo "$SDK_VERSION_NUMERIC" | cut -d. -f1)
-SDK_MINOR=$(echo "$SDK_VERSION_NUMERIC" | cut -d. -f2)
-SDK_PATCH=$(echo "$SDK_VERSION_NUMERIC" | cut -d. -f3)
-WORKLOAD_NUGET_VERSION="${SDK_MAJOR}.$((SDK_MINOR * 1000 + SDK_PATCH)).0"
-
 # Query the NuGet v3 flat2 API for available versions.
 PKG_NAME_LOWER=$(echo "$WORKLOAD_PKG_NAME" | tr '[:upper:]' '[:lower:]')
 VERSIONS_JSON=$(curl -sfL "${WORKLOADS_FLAT2}/${PKG_NAME_LOWER}/index.json" 2>/dev/null || echo '{"versions":[]}')
 AVAILABLE_VERSIONS=$(echo "$VERSIONS_JSON" | jq -r '.versions[]' 2>/dev/null || true)
 
-# Check for an exact match or a servicing pre-release of the same base version.
-# E.g., for base "10.106.0", match "10.106.0" or "10.106.0-servicing.XXXXX.Y".
-MATCHED_VERSION=""
-EXACT_MATCH=""
-LATEST_SERVICING=""
-
-while IFS= read -r v; do
-    [[ -z "$v" ]] && continue
-    if [[ "$v" == "$WORKLOAD_NUGET_VERSION" ]]; then
-        EXACT_MATCH="$v"
-    elif [[ "$v" == "${WORKLOAD_NUGET_VERSION}-"* ]]; then
-        # Servicing pre-release; pick the latest one (they're sorted ascending).
-        LATEST_SERVICING="$v"
-    fi
-done <<< "$AVAILABLE_VERSIONS"
-
-# Prefer the servicing version (it's newer), then exact match.
-if [[ -n "$LATEST_SERVICING" ]]; then
-    MATCHED_VERSION="$LATEST_SERVICING"
-elif [[ -n "$EXACT_MATCH" ]]; then
-    MATCHED_VERSION="$EXACT_MATCH"
-fi
+# Use the last (latest) version available for this package on the feed.
+MATCHED_VERSION=$(echo "$AVAILABLE_VERSIONS" | tail -1)
+[[ "$MATCHED_VERSION" == "" ]] && MATCHED_VERSION=""
 
 if [[ -n "$MATCHED_VERSION" ]]; then
     success "Found workload set package: ${WORKLOAD_PKG_NAME} v${MATCHED_VERSION}"
     USE_WORKLOAD_SET_PACKAGE=true
 else
-    warn "No workload set package found for version $WORKLOAD_NUGET_VERSION."
-    info "Available versions: $(echo "$AVAILABLE_VERSIONS" | tr '\n' ' ')"
+    warn "No workload set package found for '${WORKLOAD_PKG_NAME}'."
     USE_WORKLOAD_SET_PACKAGE=false
 fi
 
