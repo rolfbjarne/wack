@@ -13,9 +13,17 @@ Output:
 	* `darc get-latest-build --repo dotnet/dotnet --channel ...` (to get the bar build id)
 	* `darc get-asset --id ...` (to get the .NET version + nuget feed to find those version)
 	* Download a tar.gz of this version of .NET (using the dotnet-install.sh script) and install it into .dotnet.
+  * Cache this tar.gz file in the local directory, and re-use it instead of re-downloading it if it's already there.
 
-* Check if the ".NET X Workload Release" channel has builds already, if so use those to construct a 'dotnet workload install <workloads> --version X.Y.Z --source src1 --source src2 ...' command to install the workload.
-* Otherwise get the latest builds for the dotnet/android, dotnet/macios and dotnet/maui repositories for the specified channel, and use those to construct a workload rollback file that can be passed to 'dotnet workload install <workloads> ...'
+* Check if the 'dotnet-workloads' feed has a workload set package for the desired .NET version.
+  * Feed: https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-workloads/nuget/v3/index.json
+  * Example package names; figure out the actual package name from the .NET version.
+    * Microsoft.NET.Workloads.10.0.100
+    * Microsoft.NET.Workloads.10.0.200
+    * Microsoft.NET.Workloads.11.0.100-preview.2
+  * If there's a workload set package, use it to construct a 'dotnet workload install <workloads> --version X.Y.Z --source src1 --source src2 ...' command to install the workload.
+
+* Otherwise get the latest builds for the dotnet/android, dotnet/macios and dotnet/maui repositories for the specified channel, and use those to construct a workload rollback file that can be passed to 'dotnet workload install <workloads> --from-rollback-file <rollback.json> ...'
 
 Notes:
 
