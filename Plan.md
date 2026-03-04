@@ -21,7 +21,7 @@ Output:
     * Microsoft.NET.Workloads.10.0.100
     * Microsoft.NET.Workloads.10.0.200
     * Microsoft.NET.Workloads.11.0.100-preview.2
-  * If there's a workload set package, use it to construct a 'dotnet workload install <workloads> --version X.Y.Z --source src1 --source src2 ...' command to install the workload.
+  * If there's a workload set package, use it to construct a 'dotnet workload install <workloads> --version X.Y.Z --source src1 --source src2 ...' command to install the workload. The 'X.Y.Z' version is the last version available for the package found in the dotnet-workloads feed.
 
 * Otherwise get the latest builds for the dotnet/android, dotnet/macios and dotnet/maui repositories for the specified channel, and use those to construct a workload rollback file that can be passed to 'dotnet workload install <workloads> --from-rollback-file <rollback.json> ...'
 
