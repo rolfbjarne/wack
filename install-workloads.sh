@@ -366,10 +366,16 @@ if $USE_WORKLOAD_SET_PACKAGE; then
     done
     SOURCE_ARGS+=(--source "https://api.nuget.org/v3/index.json")
 
-    # Convert NuGet version back to SDK-style version for --version flag.
-    # NuGet 10.106.0-servicing.XXX → SDK workload version 10.0.106-servicing.XXX
-    # The --version flag expects the SDK workload version format.
-    WORKLOAD_VERSION="$SDK_PUBLIC_VERSION"
+    # Convert NuGet package version back to SDK-style version for --version flag.
+    # NuGet "11.100.0-preview.2.26153.1" → SDK workload version "11.0.100-preview.2.26153.1"
+    # Formula: major.(second/1000).(second%1000) then append any pre-release suffix.
+    NUGET_BASE=$(echo "$MATCHED_VERSION" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
+    NUGET_SUFFIX=$(echo "$MATCHED_VERSION" | sed -n 's/^[0-9]*\.[0-9]*\.[0-9]*//p')
+    NV_MAJOR=$(echo "$NUGET_BASE" | cut -d. -f1)
+    NV_SECOND=$(echo "$NUGET_BASE" | cut -d. -f2)
+    NV_MINOR=$((NV_SECOND / 1000))
+    NV_PATCH=$((NV_SECOND % 1000))
+    WORKLOAD_VERSION="${NV_MAJOR}.${NV_MINOR}.${NV_PATCH}${NUGET_SUFFIX}"
 
     info "Workload version: $WORKLOAD_VERSION"
     info "NuGet feed sources:"
