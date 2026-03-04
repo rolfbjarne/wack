@@ -23,6 +23,8 @@ Output:
     * Microsoft.NET.Workloads.11.0.100-preview.2
   * If there's a workload set package, use it to construct a 'dotnet workload install <workloads> --version X.Y.Z --source src1 --source src2 ...' command to install the workload. The 'X.Y.Z' version is the last version available for the package found in the dotnet-workloads feed.
 
+* When collecting NuGet feed sources for the install command, also look at the NuGet.config from the commit for each repo build (dotnet/macios, dotnet/android, dotnet/maui), and include any darc-pub feeds for any of the three repos (e.g. darc-pub-dotnet-macios-*, darc-pub-dotnet-android-*, darc-pub-dotnet-maui-*). These feeds contain unpublished packages that the workload manifests reference.
+
 * Otherwise get the latest builds for the dotnet/android, dotnet/macios and dotnet/maui repositories for the specified channel, and use those to construct a workload rollback file that can be passed to 'dotnet workload install <workloads> --from-rollback-file <rollback.json> ...'
 
 Notes:

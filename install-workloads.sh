@@ -131,6 +131,29 @@ collect_feeds_from_build () {
         | sort -u
 }
 
+# Given a BAR build JSON object (from darc get-latest-build), fetches the
+# NuGet.config from the build's commit on GitHub, and prints all public NuGet
+# feed URLs that reference dotnet/macios, dotnet/android, or dotnet/maui
+# (i.e. darc-pub-dotnet-{macios,android,maui}-* feeds).
+collect_feeds_from_nuget_config () {
+    local build_json="$1"
+    local repo_url commit owner_repo raw_url nuget_config
+    repo_url=$(echo "$build_json" | jq -r '.repository // empty')
+    commit=$(echo "$build_json" | jq -r '.commit // empty')
+    [[ -n "$repo_url" && -n "$commit" ]] || return 0
+    # Extract owner/repo from https://github.com/dotnet/macios
+    owner_repo=$(echo "$repo_url" | sed -E 's|https://github.com/||')
+    raw_url="https://raw.githubusercontent.com/${owner_repo}/${commit}/NuGet.config"
+    nuget_config=$(curl -sfL "$raw_url" 2>/dev/null) || return 0
+    # Extract feed URLs from <add ... value="..." /> elements that match the target repos.
+    echo "$nuget_config" \
+        | grep -oE 'value="https://[^"]+nuget/v3/index\.json"' \
+        | sed -E 's/^value="//; s/"$//' \
+        | grep -E 'darc-pub-dotnet-(macios|android|maui)' \
+        | grep -v 'dev.azure.com/dnceng/internal' \
+        | sort -u
+}
+
 # Given a BAR build ID, prints manifest entries (non-MSI, non-symbol) of the form:
 #   ManifestId Version
 collect_manifests_from_build () {
@@ -313,6 +336,10 @@ if $USE_WORKLOAD_SET_PACKAGE; then
     echo
 
     # Collect feeds from the repo builds on the channel (needed for workload packs).
+    # For each build we collect feeds from two sources:
+    #   1. The build's asset locations (from darc).
+    #   2. The NuGet.config at the build's commit, filtered for darc-pub feeds
+    #      referencing dotnet/macios, dotnet/android, or dotnet/maui.
     ALL_FEEDS=()
     for repo in "${REPOS[@]}"; do
         BUILD_JSON=$(darc get-latest-build --repo "$repo" --channel "$CHANNEL" --output-format json 2>/dev/null || echo "[]")
@@ -322,6 +349,9 @@ if $USE_WORKLOAD_SET_PACKAGE; then
             while IFS= read -r feed; do
                 [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
             done < <(collect_feeds_from_build "$BUILD_ID")
+            while IFS= read -r feed; do
+                [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
+            done < <(collect_feeds_from_nuget_config "$(echo "$BUILD_JSON" | jq '.[0]')")
         fi
     done
 
@@ -416,6 +446,7 @@ else
 
     # Get builds from each repo on the channel.
     BUILD_IDS=()
+    BUILD_JSONS=()
     for i in "${!REPOS[@]}"; do
         repo="${REPOS[$i]}"
         BUILD_JSON=$(darc get-latest-build --repo "$repo" --channel "$CHANNEL" --output-format json 2>/dev/null || echo "[]")
@@ -423,6 +454,7 @@ else
         if [[ -n "$BUILD_ID" ]]; then
             success "Found $repo build $BUILD_ID on '$CHANNEL'"
             BUILD_IDS[$i]="$BUILD_ID"
+            BUILD_JSONS[$i]=$(echo "$BUILD_JSON" | jq -c '.[0]')
         else
             die "No $repo build found on channel '$CHANNEL'. Cannot proceed."
         fi
@@ -463,6 +495,10 @@ else
         while IFS= read -r feed; do
             [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
         done < <(collect_feeds_from_build "$build_id")
+
+        while IFS= read -r feed; do
+            [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
+        done < <(collect_feeds_from_nuget_config "${BUILD_JSONS[$i]}")
 
         echo
     done
