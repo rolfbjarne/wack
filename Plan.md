@@ -20,6 +20,9 @@ Output:
 Notes:
 
 * Always choose public feeds when possible
+* The script should explain what it does in detail.
+* Write the bash script in the current directory.
+* Commit changes incrementally, explaining current work + any problems and findings in each commit message.
 
 Testing:
 
