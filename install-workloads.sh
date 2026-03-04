@@ -8,9 +8,9 @@ set -euo pipefail
 #
 # This script:
 #   1. Optionally downloads a specific (possibly unpublished) .NET SDK from the channel.
-#   2. Checks if a ".NET X Workload Release" channel has builds for all repos.
-#   3. If yes: installs workloads using 'dotnet workload install --version ... --source ...'
-#   4. If no:  constructs a rollback file from individual repo builds and installs with that.
+#   2. Checks the dotnet-workloads NuGet feed for a workload set package.
+#   3. If found: installs workloads using 'dotnet workload install --version ... --source ...'
+#   4. If not:   constructs a rollback file from individual repo builds and installs with that.
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -202,25 +202,33 @@ if $DOWNLOAD_DOTNET; then
     TARBALL_NAME="dotnet-sdk-${SDK_PUBLIC_VERSION}-${OS_RID}-${ARCH_RID}.tar.gz"
     DOWNLOAD_URL="${CI_FEED}/Sdk/${SDK_INTERNAL_VERSION}/${TARBALL_NAME}"
 
-    info "Downloading $TARBALL_NAME …"
-    info "URL: $DOWNLOAD_URL"
-
     mkdir -p "$DOTNET_DIR"
-    TARBALL_PATH="$DOTNET_DIR/$TARBALL_NAME"
+    TARBALL_PATH="$SCRIPT_DIR/$TARBALL_NAME"
 
-    if ! curl -fSL --retry 3 -o "$TARBALL_PATH" "$DOWNLOAD_URL"; then
-        warn "Direct download failed; trying dotnet-install.sh …"
-        # Fallback: use dotnet-install.sh with a custom feed
-        INSTALL_SCRIPT="$DOTNET_DIR/dotnet-install.sh"
-        curl -fSL -o "$INSTALL_SCRIPT" https://dot.net/v1/dotnet-install.sh
-        chmod +x "$INSTALL_SCRIPT"
-        run "$INSTALL_SCRIPT" --version "$SDK_INTERNAL_VERSION" --install-dir "$DOTNET_DIR" \
-            --azure-feed "$CI_FEED" --no-path
+    if [[ -f "$TARBALL_PATH" ]]; then
+        info "Using cached $TARBALL_NAME (already downloaded)."
     else
-        success "Downloaded $TARBALL_NAME"
+        info "Downloading $TARBALL_NAME …"
+        info "URL: $DOWNLOAD_URL"
+
+        if ! curl -fSL --retry 3 -o "$TARBALL_PATH" "$DOWNLOAD_URL"; then
+            warn "Direct download failed; trying dotnet-install.sh …"
+            rm -f "$TARBALL_PATH"
+            # Fallback: use dotnet-install.sh with a custom feed
+            INSTALL_SCRIPT="$DOTNET_DIR/dotnet-install.sh"
+            curl -fSL -o "$INSTALL_SCRIPT" https://dot.net/v1/dotnet-install.sh
+            chmod +x "$INSTALL_SCRIPT"
+            run "$INSTALL_SCRIPT" --version "$SDK_INTERNAL_VERSION" --install-dir "$DOTNET_DIR" \
+                --azure-feed "$CI_FEED" --no-path
+            TARBALL_PATH=""  # no tarball to extract
+        else
+            success "Downloaded $TARBALL_NAME"
+        fi
+    fi
+
+    if [[ -n "$TARBALL_PATH" && -f "$TARBALL_PATH" ]]; then
         info "Extracting to $DOTNET_DIR …"
         tar -xzf "$TARBALL_PATH" -C "$DOTNET_DIR"
-        rm -f "$TARBALL_PATH"
         success "Extracted SDK to $DOTNET_DIR"
     fi
 
@@ -245,6 +253,7 @@ else
         [[ -x "$DOTNET_CMD" ]] || die "dotnet not found at $DOTNET_CMD"
     fi
     SDK_VERSION=$("$DOTNET_CMD" --version)
+    SDK_PUBLIC_VERSION="$SDK_VERSION"
     SDK_VERSION_NUMERIC=$(echo "$SDK_VERSION" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
     SDK_BAND=$(echo "$SDK_VERSION_NUMERIC" | sed -E 's/[0-9]{2}$/00/')
     info "SDK version: $SDK_VERSION"
@@ -252,53 +261,172 @@ else
     echo
 fi
 
-# ── Step 2: Check for ".NET X Workload Release" channel ───────────────────────
+# ── Step 2: Check dotnet-workloads feed for a workload set package ─────────────
 
-header "Step 2: Checking for Workload Release channel"
+header "Step 2: Checking for workload set package"
 
-WORKLOAD_RELEASE_CHANNEL=".NET $DOTNET_MAJOR Workload Release"
-info "Looking for builds on channel '$WORKLOAD_RELEASE_CHANNEL' …"
+WORKLOADS_FEED="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-workloads/nuget/v3/index.json"
+WORKLOADS_FLAT2="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-workloads/nuget/v3/flat2"
 
-# We check for builds from all three repos: macios, android, maui.
-REPOS=("dotnet/macios" "dotnet/android" "dotnet/maui")
-RELEASE_BUILD_IDS=()  # parallel array: build IDs indexed same as REPOS
+# The workload set NuGet package name includes the SDK band.
+WORKLOAD_PKG_NAME="Microsoft.NET.Workloads.${SDK_BAND}"
+info "Checking feed for package '$WORKLOAD_PKG_NAME' …"
 
-ALL_FOUND=true
-for i in "${!REPOS[@]}"; do
-    repo="${REPOS[$i]}"
-    BUILD_JSON=$(darc get-latest-build --repo "$repo" --channel "$WORKLOAD_RELEASE_CHANNEL" --output-format json 2>/dev/null || echo "[]")
-    BUILD_ID=$(echo "$BUILD_JSON" | jq -r '.[0].id // empty')
-    if [[ -n "$BUILD_ID" ]]; then
-        success "Found $repo build $BUILD_ID on '$WORKLOAD_RELEASE_CHANNEL'"
-        RELEASE_BUILD_IDS[$i]="$BUILD_ID"
-    else
-        warn "No $repo build found on '$WORKLOAD_RELEASE_CHANNEL'"
-        RELEASE_BUILD_IDS[$i]=""
-        ALL_FOUND=false
+# Convert SDK version to NuGet package version.
+# SDK 10.0.106 → NuGet 10.106.0 (drop the dot between minor and patch).
+SDK_MAJOR=$(echo "$SDK_VERSION_NUMERIC" | cut -d. -f1)
+SDK_MINOR=$(echo "$SDK_VERSION_NUMERIC" | cut -d. -f2)
+SDK_PATCH=$(echo "$SDK_VERSION_NUMERIC" | cut -d. -f3)
+WORKLOAD_NUGET_VERSION="${SDK_MAJOR}.$((SDK_MINOR * 1000 + SDK_PATCH)).0"
+
+# Query the NuGet v3 flat2 API for available versions.
+PKG_NAME_LOWER=$(echo "$WORKLOAD_PKG_NAME" | tr '[:upper:]' '[:lower:]')
+VERSIONS_JSON=$(curl -sfL "${WORKLOADS_FLAT2}/${PKG_NAME_LOWER}/index.json" 2>/dev/null || echo '{"versions":[]}')
+AVAILABLE_VERSIONS=$(echo "$VERSIONS_JSON" | jq -r '.versions[]' 2>/dev/null || true)
+
+# Check for an exact match or a servicing pre-release of the same base version.
+# E.g., for base "10.106.0", match "10.106.0" or "10.106.0-servicing.XXXXX.Y".
+MATCHED_VERSION=""
+EXACT_MATCH=""
+LATEST_SERVICING=""
+
+while IFS= read -r v; do
+    [[ -z "$v" ]] && continue
+    if [[ "$v" == "$WORKLOAD_NUGET_VERSION" ]]; then
+        EXACT_MATCH="$v"
+    elif [[ "$v" == "${WORKLOAD_NUGET_VERSION}-"* ]]; then
+        # Servicing pre-release; pick the latest one (they're sorted ascending).
+        LATEST_SERVICING="$v"
     fi
-done
+done <<< "$AVAILABLE_VERSIONS"
+
+# Prefer the servicing version (it's newer), then exact match.
+if [[ -n "$LATEST_SERVICING" ]]; then
+    MATCHED_VERSION="$LATEST_SERVICING"
+elif [[ -n "$EXACT_MATCH" ]]; then
+    MATCHED_VERSION="$EXACT_MATCH"
+fi
+
+if [[ -n "$MATCHED_VERSION" ]]; then
+    success "Found workload set package: ${WORKLOAD_PKG_NAME} v${MATCHED_VERSION}"
+    USE_WORKLOAD_SET_PACKAGE=true
+else
+    warn "No workload set package found for version $WORKLOAD_NUGET_VERSION."
+    info "Available versions: $(echo "$AVAILABLE_VERSIONS" | tr '\n' ' ')"
+    USE_WORKLOAD_SET_PACKAGE=false
+fi
 
 echo
 
 # ── Step 3: Install workloads ─────────────────────────────────────────────────
 
-# Both approaches use the same mechanism: build a workload set JSON from manifest
-# versions in the builds, install it into the SDK directory, then run
-# 'dotnet workload install' with --skip-manifest-update and NuGet sources.
-# The difference is which builds to use.
+REPOS=("dotnet/macios" "dotnet/android" "dotnet/maui")
 
-if $ALL_FOUND; then
-    header "Step 3: Installing workloads (Workload Release channel builds)"
-    info "All repos have builds on the Workload Release channel. Using those."
+if $USE_WORKLOAD_SET_PACKAGE; then
+    header "Step 3: Installing workloads via workload set package"
+
+    info "Using workload set package: ${WORKLOAD_PKG_NAME} v${MATCHED_VERSION}"
+    info "This package defines all manifest versions, so we only need the NuGet feeds"
+    info "where the workload packs can be found."
     echo
 
-    BUILD_IDS=("${RELEASE_BUILD_IDS[@]}")
+    # Collect feeds from the repo builds on the channel (needed for workload packs).
+    ALL_FEEDS=()
+    for repo in "${REPOS[@]}"; do
+        BUILD_JSON=$(darc get-latest-build --repo "$repo" --channel "$CHANNEL" --output-format json 2>/dev/null || echo "[]")
+        BUILD_ID=$(echo "$BUILD_JSON" | jq -r '.[0].id // empty')
+        if [[ -n "$BUILD_ID" ]]; then
+            info "Collecting feeds from $repo (build $BUILD_ID) …"
+            while IFS= read -r feed; do
+                [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
+            done < <(collect_feeds_from_build "$BUILD_ID")
+        fi
+    done
+
+    # Also collect feeds from dotnet/dotnet build.
+    if [[ -z "${DOTNET_BUILD_ID:-}" ]]; then
+        DOTNET_BUILD_JSON=$(darc get-latest-build --repo dotnet/dotnet --channel "$CHANNEL" --output-format json 2>/dev/null)
+        DOTNET_BUILD_ID=$(echo "$DOTNET_BUILD_JSON" | jq -r '.[0].id // empty')
+    fi
+    if [[ -n "${DOTNET_BUILD_ID:-}" ]]; then
+        info "Collecting feeds from dotnet/dotnet (build $DOTNET_BUILD_ID) …"
+        while IFS= read -r feed; do
+            [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
+        done < <(collect_feeds_from_build "$DOTNET_BUILD_ID")
+    fi
+
+    echo
+
+    # De-duplicate feeds.
+    UNIQUE_FEEDS=($(printf '%s\n' "${ALL_FEEDS[@]}" | sort -u))
+
+    # Build --source args with well-known feeds and the workloads feed.
+    WELL_KNOWN_FEEDS=(
+        "$WORKLOADS_FEED"
+        "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${DOTNET_MAJOR}/nuget/v3/index.json"
+        "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${DOTNET_MAJOR}-transport/nuget/v3/index.json"
+        "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json"
+    )
+    # Add transport feeds for the previous two major versions.
+    for prev in $((DOTNET_MAJOR - 1)) $((DOTNET_MAJOR - 2)); do
+        [[ $prev -ge 6 ]] && WELL_KNOWN_FEEDS+=(
+            "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${prev}/nuget/v3/index.json"
+            "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${prev}-transport/nuget/v3/index.json"
+        )
+    done
+
+    SOURCE_ARGS=()
+    for feed in "${UNIQUE_FEEDS[@]}"; do
+        SOURCE_ARGS+=(--source "$feed")
+    done
+    for feed in "${WELL_KNOWN_FEEDS[@]}"; do
+        SOURCE_ARGS+=(--source "$feed")
+    done
+    SOURCE_ARGS+=(--source "https://api.nuget.org/v3/index.json")
+
+    # Convert NuGet version back to SDK-style version for --version flag.
+    # NuGet 10.106.0-servicing.XXX → SDK workload version 10.0.106-servicing.XXX
+    # The --version flag expects the SDK workload version format.
+    WORKLOAD_VERSION="$SDK_PUBLIC_VERSION"
+
+    info "Workload version: $WORKLOAD_VERSION"
+    info "NuGet feed sources:"
+    for feed in "${UNIQUE_FEEDS[@]}"; do
+        echo "    $feed"
+    done
+    for feed in "${WELL_KNOWN_FEEDS[@]}"; do
+        echo "    $feed (well-known)"
+    done
+    echo
+
+    info "Running workload install …"
+    INSTALL_CMD=("$DOTNET_CMD" workload install "${WORKLOADS[@]}"
+        --version "$WORKLOAD_VERSION"
+        "${SOURCE_ARGS[@]}"
+        --include-previews)
+
+    echo -e "${CYAN}  \$ ${INSTALL_CMD[*]}${NC}"
+    if "${INSTALL_CMD[@]}"; then
+        success "Workloads installed successfully!"
+    else
+        echo
+        error "Workload install failed."
+        echo
+        warn "This can happen when the workload manifests reference packages from an"
+        warn "unreleased servicing update (e.g., .NET $(( DOTNET_MAJOR - 1 )) runtime). In that case,"
+        warn "you may need to wait for the next servicing release, or add additional"
+        warn "NuGet sources manually."
+        exit 1
+    fi
+
 else
-    header "Step 3: Installing workloads (individual channel builds)"
-    info "Not all repos have builds on '$WORKLOAD_RELEASE_CHANNEL'."
-    info "Using latest builds from '$CHANNEL' instead."
+    header "Step 3: Installing workloads via rollback file"
+
+    info "No workload set package found on the dotnet-workloads feed."
+    info "Constructing a rollback file from individual channel builds."
     echo
 
+    # Get builds from each repo on the channel.
     BUILD_IDS=()
     for i in "${!REPOS[@]}"; do
         repo="${REPOS[$i]}"
@@ -312,147 +440,152 @@ else
         fi
     done
     echo
-fi
 
-# Ensure we have a dotnet/dotnet build ID for transport feeds and runtime manifests.
-if [[ -z "${DOTNET_BUILD_ID:-}" ]]; then
-    info "Looking up dotnet/dotnet build on '$CHANNEL' …"
-    DOTNET_BUILD_JSON=$(darc get-latest-build --repo dotnet/dotnet --channel "$CHANNEL" --output-format json 2>/dev/null)
-    DOTNET_BUILD_ID=$(echo "$DOTNET_BUILD_JSON" | jq -r '.[0].id // empty')
-    if [[ -n "$DOTNET_BUILD_ID" ]]; then
-        success "Found dotnet/dotnet build $DOTNET_BUILD_ID"
-    else
-        warn "No dotnet/dotnet build found; runtime workload manifests will not be included."
+    # Ensure we have a dotnet/dotnet build ID for transport feeds and runtime manifests.
+    if [[ -z "${DOTNET_BUILD_ID:-}" ]]; then
+        info "Looking up dotnet/dotnet build on '$CHANNEL' …"
+        DOTNET_BUILD_JSON=$(darc get-latest-build --repo dotnet/dotnet --channel "$CHANNEL" --output-format json 2>/dev/null)
+        DOTNET_BUILD_ID=$(echo "$DOTNET_BUILD_JSON" | jq -r '.[0].id // empty')
+        if [[ -n "$DOTNET_BUILD_ID" ]]; then
+            success "Found dotnet/dotnet build $DOTNET_BUILD_ID"
+        else
+            warn "No dotnet/dotnet build found; runtime workload manifests will not be included."
+        fi
     fi
-fi
 
-# Collect manifest versions and feeds from each repo build.
-info "Collecting manifest versions and NuGet feeds …"
-echo
-
-ROLLBACK_ENTRIES=""
-ALL_FEEDS=()
-
-for i in "${!REPOS[@]}"; do
-    repo="${REPOS[$i]}"
-    build_id="${BUILD_IDS[$i]}"
-    info "$repo (build $build_id):"
-
-    while IFS=' ' read -r manifest_name manifest_version; do
-        [[ -z "$manifest_name" ]] && continue
-        manifest_id=$(echo "$manifest_name" | sed -E 's/\.Manifest-[0-9]+\.[0-9]+\.[0-9]+$//')
-        info "  $manifest_id → $manifest_version/$SDK_BAND"
-        ROLLBACK_ENTRIES+="  \"$manifest_id\": \"$manifest_version/$SDK_BAND\","$'\n'
-    done < <(collect_manifests_from_build "$build_id")
-
-    while IFS= read -r feed; do
-        [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
-    done < <(collect_feeds_from_build "$build_id")
-
+    # Collect manifest versions and feeds from each repo build.
+    info "Collecting manifest versions and NuGet feeds …"
     echo
-done
 
-# Include runtime/mono/emscripten manifests from the dotnet/dotnet build.
-if [[ -n "${DOTNET_BUILD_ID:-}" ]]; then
-    info "dotnet/dotnet (build $DOTNET_BUILD_ID):"
-    while IFS=' ' read -r manifest_name manifest_version; do
-        [[ -z "$manifest_name" ]] && continue
-        manifest_id=$(echo "$manifest_name" | sed -E 's/\.Manifest-[0-9]+\.[0-9]+\.[0-9]+$//')
-        # Only include emscripten/mono workloads (macios/android/maui already covered).
-        if echo "$manifest_id" | grep -qiE 'Emscripten|Mono\.ToolChain'; then
+    ROLLBACK_ENTRIES=""
+    ALL_FEEDS=()
+
+    for i in "${!REPOS[@]}"; do
+        repo="${REPOS[$i]}"
+        build_id="${BUILD_IDS[$i]}"
+        info "$repo (build $build_id):"
+
+        while IFS=' ' read -r manifest_name manifest_version; do
+            [[ -z "$manifest_name" ]] && continue
+            manifest_id=$(echo "$manifest_name" | sed -E 's/\.Manifest-[0-9]+\.[0-9]+\.[0-9]+$//')
             info "  $manifest_id → $manifest_version/$SDK_BAND"
             ROLLBACK_ENTRIES+="  \"$manifest_id\": \"$manifest_version/$SDK_BAND\","$'\n'
-        fi
-    done < <(collect_manifests_from_build "$DOTNET_BUILD_ID")
+        done < <(collect_manifests_from_build "$build_id")
 
-    while IFS= read -r feed; do
-        [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
-    done < <(collect_feeds_from_build "$DOTNET_BUILD_ID")
-    echo
-fi
+        while IFS= read -r feed; do
+            [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
+        done < <(collect_feeds_from_build "$build_id")
 
-# De-duplicate feeds.
-UNIQUE_FEEDS=($(printf '%s\n' "${ALL_FEEDS[@]}" | sort -u))
+        echo
+    done
 
-# Remove trailing comma from the last entry.
-ROLLBACK_ENTRIES=$(printf '%s' "$ROLLBACK_ENTRIES" | sed '$ s/,$//')
+    # Include runtime/mono/emscripten manifests from the dotnet/dotnet build.
+    if [[ -n "${DOTNET_BUILD_ID:-}" ]]; then
+        info "dotnet/dotnet (build $DOTNET_BUILD_ID):"
+        while IFS=' ' read -r manifest_name manifest_version; do
+            [[ -z "$manifest_name" ]] && continue
+            manifest_id=$(echo "$manifest_name" | sed -E 's/\.Manifest-[0-9]+\.[0-9]+\.[0-9]+$//')
+            # Only include emscripten/mono workloads (macios/android/maui already covered).
+            if echo "$manifest_id" | grep -qiE 'Emscripten|Mono\.ToolChain'; then
+                info "  $manifest_id → $manifest_version/$SDK_BAND"
+                ROLLBACK_ENTRIES+="  \"$manifest_id\": \"$manifest_version/$SDK_BAND\","$'\n'
+            fi
+        done < <(collect_manifests_from_build "$DOTNET_BUILD_ID")
 
-# Write the workload set JSON.
-ROLLBACK_FILE="$SCRIPT_DIR/workload-rollback.json"
-printf '{\n%s\n}\n' "$ROLLBACK_ENTRIES" > "$ROLLBACK_FILE"
-
-success "Created workload set file: $ROLLBACK_FILE"
-info "Contents:"
-cat "$ROLLBACK_FILE" | sed 's/^/    /'
-echo
-
-# Install the custom workload set into the SDK directory.
-if [[ -n "$DOTNET_DIR" ]]; then
-    SDK_ROOT="$DOTNET_DIR"
-else
-    SDK_ROOT=$("$DOTNET_CMD" --info 2>/dev/null | grep 'Base Path' | sed -E 's/.*Base Path:[[:space:]]*//' | sed -E 's|/sdk/[^/]+/$||')
-    if [[ -z "$SDK_ROOT" ]]; then
-        SDK_ROOT=$(dirname "$(dirname "$(command -v dotnet)")")
+        while IFS= read -r feed; do
+            [[ -n "$feed" ]] && ALL_FEEDS+=("$feed")
+        done < <(collect_feeds_from_build "$DOTNET_BUILD_ID")
+        echo
     fi
-fi
 
-WORKLOAD_SET_VERSION="99.99.99-custom"
-WORKLOAD_SET_DIR="$SDK_ROOT/sdk-manifests/$SDK_BAND/workloadsets/$WORKLOAD_SET_VERSION"
-info "Installing custom workload set to: $WORKLOAD_SET_DIR"
-mkdir -p "$WORKLOAD_SET_DIR"
-cp "$ROLLBACK_FILE" "$WORKLOAD_SET_DIR/microsoft.net.workloads.workloadset.json"
-success "Custom workload set installed."
-echo
+    # De-duplicate feeds.
+    UNIQUE_FEEDS=($(printf '%s\n' "${ALL_FEEDS[@]}" | sort -u))
 
-# Build the install command.
-# Include well-known public transport feeds for cross-version dependencies
-# (e.g. android workloads referencing .NET 9 runtime packages).
-WELL_KNOWN_FEEDS=(
-    "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet10/nuget/v3/index.json"
-    "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet10-transport/nuget/v3/index.json"
-    "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet9/nuget/v3/index.json"
-    "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet9-transport/nuget/v3/index.json"
-    "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet8/nuget/v3/index.json"
-    "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet8-transport/nuget/v3/index.json"
-    "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json"
-)
+    # Remove trailing comma from the last entry.
+    ROLLBACK_ENTRIES=$(printf '%s' "$ROLLBACK_ENTRIES" | sed '$ s/,$//')
 
-SOURCE_ARGS=()
-for feed in "${UNIQUE_FEEDS[@]}"; do
-    SOURCE_ARGS+=(--source "$feed")
-done
-for feed in "${WELL_KNOWN_FEEDS[@]}"; do
-    SOURCE_ARGS+=(--source "$feed")
-done
-SOURCE_ARGS+=(--source "https://api.nuget.org/v3/index.json")
+    # Write the rollback file (workload set JSON).
+    ROLLBACK_FILE="$SCRIPT_DIR/workload-rollback.json"
+    printf '{\n%s\n}\n' "$ROLLBACK_ENTRIES" > "$ROLLBACK_FILE"
 
-info "Found ${#UNIQUE_FEEDS[@]} NuGet feed source(s):"
-for feed in "${UNIQUE_FEEDS[@]}"; do
-    echo "    $feed"
-done
-echo
-
-info "Running workload install …"
-INSTALL_CMD=("$DOTNET_CMD" workload install "${WORKLOADS[@]}"
-    --skip-manifest-update
-    "${SOURCE_ARGS[@]}"
-    --include-previews)
-
-echo -e "${CYAN}  \$ ${INSTALL_CMD[*]}${NC}"
-if "${INSTALL_CMD[@]}"; then
-    success "Workloads installed successfully!"
-else
+    success "Created rollback file: $ROLLBACK_FILE"
+    info "Contents:"
+    cat "$ROLLBACK_FILE" | sed 's/^/    /'
     echo
-    error "Workload install failed."
+
+    # Install the custom workload set into the SDK directory.
+    # Note: --from-rollback-file was removed in .NET 9+. We manually place the
+    # workload set JSON in the SDK's sdk-manifests directory instead.
+    if [[ -n "$DOTNET_DIR" ]]; then
+        SDK_ROOT="$DOTNET_DIR"
+    else
+        SDK_ROOT=$("$DOTNET_CMD" --info 2>/dev/null | grep 'Base Path' | sed -E 's/.*Base Path:[[:space:]]*//' | sed -E 's|/sdk/[^/]+/$||')
+        if [[ -z "$SDK_ROOT" ]]; then
+            SDK_ROOT=$(dirname "$(dirname "$(command -v dotnet)")")
+        fi
+    fi
+
+    WORKLOAD_SET_VERSION="99.99.99-custom"
+    WORKLOAD_SET_DIR="$SDK_ROOT/sdk-manifests/$SDK_BAND/workloadsets/$WORKLOAD_SET_VERSION"
+    info "Installing custom workload set to: $WORKLOAD_SET_DIR"
+    mkdir -p "$WORKLOAD_SET_DIR"
+    cp "$ROLLBACK_FILE" "$WORKLOAD_SET_DIR/microsoft.net.workloads.workloadset.json"
+    success "Custom workload set installed."
     echo
-    warn "This can happen when the workload manifests reference packages from an"
-    warn "unreleased servicing update (e.g., .NET 9 runtime 9.0.x). In that case,"
-    warn "you may need to wait for the next .NET servicing release, or add the"
-    warn "internal servicing feed manually with --source."
-    warn ""
-    warn "The workload set was written to: $ROLLBACK_FILE"
-    warn "You can re-run the install command manually with additional sources."
-    exit 1
+
+    # Build the install command with well-known feeds.
+    WELL_KNOWN_FEEDS=(
+        "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${DOTNET_MAJOR}/nuget/v3/index.json"
+        "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${DOTNET_MAJOR}-transport/nuget/v3/index.json"
+        "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json"
+    )
+    for prev in $((DOTNET_MAJOR - 1)) $((DOTNET_MAJOR - 2)); do
+        [[ $prev -ge 6 ]] && WELL_KNOWN_FEEDS+=(
+            "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${prev}/nuget/v3/index.json"
+            "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet${prev}-transport/nuget/v3/index.json"
+        )
+    done
+
+    SOURCE_ARGS=()
+    for feed in "${UNIQUE_FEEDS[@]}"; do
+        SOURCE_ARGS+=(--source "$feed")
+    done
+    for feed in "${WELL_KNOWN_FEEDS[@]}"; do
+        SOURCE_ARGS+=(--source "$feed")
+    done
+    SOURCE_ARGS+=(--source "https://api.nuget.org/v3/index.json")
+
+    info "NuGet feed sources:"
+    for feed in "${UNIQUE_FEEDS[@]}"; do
+        echo "    $feed"
+    done
+    for feed in "${WELL_KNOWN_FEEDS[@]}"; do
+        echo "    $feed (well-known)"
+    done
+    echo
+
+    info "Running workload install …"
+    INSTALL_CMD=("$DOTNET_CMD" workload install "${WORKLOADS[@]}"
+        --skip-manifest-update
+        "${SOURCE_ARGS[@]}"
+        --include-previews)
+
+    echo -e "${CYAN}  \$ ${INSTALL_CMD[*]}${NC}"
+    if "${INSTALL_CMD[@]}"; then
+        success "Workloads installed successfully!"
+    else
+        echo
+        error "Workload install failed."
+        echo
+        warn "This can happen when the workload manifests reference packages from an"
+        warn "unreleased servicing update (e.g., .NET $(( DOTNET_MAJOR - 1 )) runtime). In that case,"
+        warn "you may need to wait for the next servicing release, or add additional"
+        warn "NuGet sources manually."
+        warn ""
+        warn "The rollback file was written to: $ROLLBACK_FILE"
+        warn "You can re-run the install command manually with additional sources."
+        exit 1
+    fi
 fi
 
 # ── Done ───────────────────────────────────────────────────────────────────────

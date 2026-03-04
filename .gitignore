@@ -4,3 +4,4 @@ obj
 .vs
 .dotnet
 workload-rollback.json
+dotnet-sdk-*.tar.gz
