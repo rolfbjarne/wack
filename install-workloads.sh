@@ -235,11 +235,16 @@ if $DOWNLOAD_DOTNET; then
     DOTNET_CMD="$DOTNET_DIR/dotnet"
     [[ -x "$DOTNET_CMD" ]] || die "dotnet binary not found at $DOTNET_CMD after extraction."
 
-    # Determine the SDK band (e.g. "10.0.100") from the SDK version.
-    # Strip any prerelease suffix first (e.g. "10.0.106-servicing.xxx" → "10.0.106").
+    # Determine the SDK band from the SDK version.
+    # The numeric part is always the first three dot-separated numbers (e.g. "11.0.100").
     SDK_VERSION_NUMERIC=$(echo "$SDK_PUBLIC_VERSION" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
-    # Compute the SDK band: replace the last three digits with "00" (e.g. "10.0.106" → "10.0.100").
+    # Compute the SDK band: replace the last two digits with "00" (e.g. "10.0.106" → "10.0.100").
     SDK_BAND=$(echo "$SDK_VERSION_NUMERIC" | sed -E 's/[0-9]{2}$/00/')
+    # For preview/rc SDKs, append the qualifier (e.g. "11.0.100-preview.2.26122.107" → band "11.0.100-preview.2").
+    SDK_PRERELEASE_QUALIFIER=$(echo "$SDK_PUBLIC_VERSION" | sed -nE 's/^[0-9]+\.[0-9]+\.[0-9]+-(preview\.[0-9]+|rc\.[0-9]+).*/\1/p')
+    if [[ -n "$SDK_PRERELEASE_QUALIFIER" ]]; then
+        SDK_BAND="${SDK_BAND}-${SDK_PRERELEASE_QUALIFIER}"
+    fi
     success "SDK band: $SDK_BAND"
     echo
 
@@ -256,6 +261,10 @@ else
     SDK_PUBLIC_VERSION="$SDK_VERSION"
     SDK_VERSION_NUMERIC=$(echo "$SDK_VERSION" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
     SDK_BAND=$(echo "$SDK_VERSION_NUMERIC" | sed -E 's/[0-9]{2}$/00/')
+    SDK_PRERELEASE_QUALIFIER=$(echo "$SDK_VERSION" | sed -nE 's/^[0-9]+\.[0-9]+\.[0-9]+-(preview\.[0-9]+|rc\.[0-9]+).*/\1/p')
+    if [[ -n "$SDK_PRERELEASE_QUALIFIER" ]]; then
+        SDK_BAND="${SDK_BAND}-${SDK_PRERELEASE_QUALIFIER}"
+    fi
     info "SDK version: $SDK_VERSION"
     info "SDK band:    $SDK_BAND"
     echo

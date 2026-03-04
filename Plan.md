@@ -35,6 +35,7 @@ Notes:
 Testing:
 
 * Make sure the script works, but only using a downloaded tar.gz version of .NET, to avoid messing up the machine-wide .NET installation.
+* Verify the script using 'shellcheck'.
 
 Testing results (2026-03-04):
 
