@@ -13,7 +13,6 @@ set -euo pipefail
 #   4. If not:   constructs a rollback file from individual repo builds and installs with that.
 #
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOTNET_DIR=""
 CHANNEL=""
 DOWNLOAD_DOTNET=true
@@ -95,7 +94,7 @@ done
 
 if [[ -z "$DOTNET_DIR" ]]; then
     if $DOWNLOAD_DOTNET; then
-        DOTNET_DIR="$SCRIPT_DIR/.dotnet"
+        DOTNET_DIR="$PWD/.dotnet"
     fi
 fi
 
@@ -226,7 +225,7 @@ if $DOWNLOAD_DOTNET; then
     DOWNLOAD_URL="${CI_FEED}/Sdk/${SDK_INTERNAL_VERSION}/${TARBALL_NAME}"
 
     mkdir -p "$DOTNET_DIR"
-    TARBALL_PATH="$SCRIPT_DIR/$TARBALL_NAME"
+    TARBALL_PATH="$PWD/$TARBALL_NAME"
 
     if [[ -f "$TARBALL_PATH" ]]; then
         info "Using cached $TARBALL_NAME (already downloaded)."
@@ -529,7 +528,7 @@ else
     ROLLBACK_ENTRIES=$(printf '%s' "$ROLLBACK_ENTRIES" | sed '$ s/,$//')
 
     # Write the rollback file (workload set JSON).
-    ROLLBACK_FILE="$SCRIPT_DIR/workload-rollback.json"
+    ROLLBACK_FILE="$PWD/workload-rollback.json"
     printf '{\n%s\n}\n' "$ROLLBACK_ENTRIES" > "$ROLLBACK_FILE"
 
     success "Created rollback file: $ROLLBACK_FILE"
